@@ -1,0 +1,97 @@
+name: Sync Hunter130 README
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 22 * * *"  # 06:00 Asia/Shanghai (UTC+8)
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_REPOSITORY: HunterOpensource/.github
+  SOURCE_BRANCH: main
+  TARGET_README: README.md
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the destination
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: destination
+
+      - name: Check out the public profile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: ${{ env.SOURCE_BRANCH }}
+          path: profile-source
+          persist-credentials: false
+
+      - name: Update the Hunter130 section
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          source = Path("profile-source")
+          destination = Path("destination")
+          target = destination / os.environ["TARGET_README"]
+          if target.is_symlink() or not target.resolve().is_relative_to(destination.resolve()):
+              raise SystemExit("The README must be a regular file in this repository.")
+
+          repo = os.environ["SOURCE_REPOSITORY"]
+          sha = subprocess.check_output(
+              ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+          ).strip()
+          profile = source / "profile/README.md"
+          if profile.is_symlink() or not profile.resolve().is_relative_to(source.resolve()):
+              raise SystemExit("Invalid source README path.")
+          body = profile.read_text(encoding="utf-8").strip()
+          if not body:
+              raise SystemExit("The source README is empty.")
+          raw = f"https://raw.githubusercontent.com/{repo}/{sha}/profile/"
+          web = f"https://github.com/{repo}/blob/{sha}/profile/"
+          body = body.replace('src="assets/', f'src="{raw}assets/')
+          body = body.replace('](assets/', f']({raw}assets/')
+          body = body.replace('](README.en.md)', f']({web}README.en.md)')
+          body = body.replace(
+              'https://github.com/HunterOpensource/.github/blob/main/profile/README.en.md',
+              web + 'README.en.md',
+          )
+
+          start = "<!-- HUNTER130:START -->"
+          end = "<!-- HUNTER130:END -->"
+          if start in body or end in body:
+              raise SystemExit("Source contains reserved section markers.")
+          text = target.read_bytes().decode("utf-8") if target.exists() else ""
+          if start not in text and end not in text:
+              gap = "" if not text or text.endswith("\n\n") else "\n"
+              if text and not text.endswith("\n"):
+                  gap += "\n"
+              text = text + gap + start + "\n" + end + "\n"
+          if text.count(start) != 1 or text.count(end) != 1 or text.index(start) > text.index(end):
+              raise SystemExit("Check the Hunter130 section markers in the destination.")
+          left, right = text.partition(start)[0], text.partition(end)[2]
+          target.parent.mkdir(parents=True, exist_ok=True)
+          target.write_bytes((left + start + "\n\n" + body + "\n\n" + end + right).encode("utf-8"))
+          PY
+
+      - name: Commit changes to the destination
+        working-directory: destination
+        shell: bash
+        run: |
+          git add -- "$TARGET_README"
+          if git diff --cached --quiet -- "$TARGET_README"; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs: sync Hunter130 overview" -- "$TARGET_README"
+          git push origin HEAD:refs/heads/main
